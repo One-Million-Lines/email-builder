@@ -29,7 +29,6 @@ backend/**/__pycache__/
 *.sln
 *.sw?
 
-tsconfig.tsbuildinfo
 
 .env
 .env.*
@@ -40,3 +39,6 @@ __pycache__/
 
 backend/media/
 prompt.txt
+
+# TypeScript build cache
+*.tsbuildinfo

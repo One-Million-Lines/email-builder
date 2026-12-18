@@ -76,7 +76,7 @@ your app; they are never bundled into the package.
 ```bash
 git clone <repo-url>
 cd email-builder
-npm install
+npm ci --include=dev
 npm run dev
 ```
 
