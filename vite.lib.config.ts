@@ -17,16 +17,18 @@ import { resolve } from "path";
  * ships or duplicates a copy of React. The standalone app build lives in
  * vite.config.ts.
  */
-export default defineConfig({
+export default defineConfig(({ mode }) => ({
   plugins: [
     react(),
     tailwindcss(),
-    dts({
-      include: ["src"],
-      exclude: ["src/main.tsx", "src/vite-env.d.ts"],
-      insertTypesEntry: true,
-      tsconfigPath: "./tsconfig.json",
-    }),
+    ...(mode === "production"
+      ? [dts({
+          include: ["src"],
+          exclude: ["src/main.tsx", "src/vite-env.d.ts"],
+          insertTypesEntry: true,
+          tsconfigPath: "./tsconfig.json",
+        })]
+      : []),
   ],
   resolve: {
     alias: { "@": resolve(import.meta.dirname, "./src") },
@@ -59,4 +61,4 @@ export default defineConfig({
       },
     },
   },
-});
+}));

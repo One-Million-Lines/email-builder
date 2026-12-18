@@ -4,6 +4,18 @@ All notable changes to this package are documented here.
 This project adheres to [Semantic Versioning](https://semver.org/) and the
 [Keep a Changelog](https://keepachangelog.com/) format.
 
+## [0.19.0] — 2026-12-18
+
+### Added
+
+- Global block search across built-in and custom categories.
+- Tiny package version indicator beneath the Themes button.
+- Plain-text inline editing for text inside custom HTML blocks.
+
+### Fixed
+
+- Prevented `npm run dev:lib` from continuously rebuilding in watch mode.
+
 ## [0.18.4] — 2026-12-18
 
 ### Changed

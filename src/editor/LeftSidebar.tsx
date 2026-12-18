@@ -4,6 +4,7 @@ import { useEmailStore } from "../store/emailStore";
 import { moduleRegistry, CATEGORY_LABELS, type ModuleCategory, type ModuleDefinition } from "../modules/registry";
 import { AIChatPanel, useAIAvailable } from "../ai/AIChatPanel";
 import { usePluginSlotStore } from "../core/pluginSlots";
+import { version as EMAIL_BUILDER_VERSION } from "../../package.json";
 import {
   Square,
   Menu,
@@ -26,6 +27,8 @@ import {
   Copy,
   PanelLeftClose,
   PanelLeftOpen,
+  Search,
+  X,
 } from "lucide-react";
 
 const BASE_CATEGORIES: { id: ModuleCategory; icon: React.ComponentType<{ size?: number }> }[] = [
@@ -43,6 +46,7 @@ const BASE_CATEGORIES: { id: ModuleCategory; icon: React.ComponentType<{ size?: 
 
 export function LeftSidebar() {
   const [active, setActive] = useState<ModuleCategory | "themes" | "layers" | "ai" | string>("layers");
+  const [blockSearch, setBlockSearch] = useState("");
   // Start collapsed when the viewport is narrower than 1280 px so the canvas
   // isn't squashed when the editor is embedded in a panel at ~1280 px or less.
   const [panelOpen, setPanelOpen] = useState(
@@ -62,6 +66,26 @@ export function LeftSidebar() {
     return cats;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [customModulesRevision]);
+
+  const allModules = useMemo(
+    () => moduleRegistry.list(),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [customModulesRevision]
+  );
+  const normalizedSearch = blockSearch.trim().toLowerCase();
+  const searchResults = useMemo(() => {
+    if (!normalizedSearch) return [];
+    return allModules.filter((def) => {
+      const searchable = [
+        def.name,
+        def.description,
+        def.type,
+        CATEGORY_LABELS[def.category],
+        ...(def.tags ?? []),
+      ].join(" ").toLowerCase();
+      return searchable.includes(normalizedSearch);
+    });
+  }, [allModules, normalizedSearch]);
 
   // Clicking a rail button while collapsed auto-expands the panel.
   // When switching to "themes", also deselect any selected block so the right
@@ -144,7 +168,7 @@ export function LeftSidebar() {
             </button>
           );
         })}
-        <div className="mt-auto pt-1">
+        <div className="mt-auto flex flex-col items-center">
           <button
             onClick={() => handleRailClick("themes")}
             title="Themes"
@@ -155,6 +179,12 @@ export function LeftSidebar() {
             <Palette size={18} />
             <span>Themes</span>
           </button>
+          <span
+            className="select-none text-[6px] leading-none text-gray-300"
+            title={`Email Builder v${EMAIL_BUILDER_VERSION}`}
+          >
+            v{EMAIL_BUILDER_VERSION}
+          </span>
         </div>
       </div>
 
@@ -164,7 +194,8 @@ export function LeftSidebar() {
           {/* Collapse toggle */}
           <div className="flex items-center justify-between mb-2">
             <span className="text-[10px] font-semibold uppercase tracking-wide text-gray-400">
-              {active === "layers" ? "Layout"
+              {normalizedSearch ? "Search blocks"
+                : active === "layers" ? "Layout"
                 : active === "ai" ? "AI"
                 : active === "themes" ? "Themes"
                 : active.startsWith("plugin:") ? (leftSidebarPanels.find((p) => `plugin:${p.id}` === active)?.label ?? "Plugin")
@@ -179,7 +210,38 @@ export function LeftSidebar() {
             </button>
           </div>
 
-          {active === "layers" ? (
+          <div className="relative mb-3">
+            <Search
+              size={14}
+              className="absolute left-2.5 top-1/2 -translate-y-1/2 text-gray-400 pointer-events-none"
+            />
+            <input
+              type="search"
+              aria-label="Search all blocks"
+              value={blockSearch}
+              onChange={(e) => setBlockSearch(e.target.value)}
+              placeholder="Search all blocks..."
+              className="w-full rounded border border-gray-200 bg-white py-2 pl-8 pr-8 text-xs text-gray-700 placeholder:text-gray-400 focus:border-blue-400 focus:outline-none"
+            />
+            {blockSearch && (
+              <button
+                type="button"
+                onClick={() => setBlockSearch("")}
+                title="Clear block search"
+                className="absolute right-1.5 top-1/2 -translate-y-1/2 rounded p-1 text-gray-400 hover:bg-gray-100 hover:text-gray-600"
+              >
+                <X size={12} />
+              </button>
+            )}
+          </div>
+
+          {normalizedSearch ? (
+            <BlockResults
+              definitions={searchResults}
+              onAdd={addModule}
+              showCategory
+            />
+          ) : active === "layers" ? (
             <LayersPanel />
           ) : active === "ai" ? (
             <AIChatPanel />
@@ -232,25 +294,10 @@ export function LeftSidebar() {
           ) : (
             <>
               {active === "custom" && <CustomBlockPresets />}
-              <div className="grid grid-cols-1 gap-2">
-                {moduleRegistry.byCategory(active as ModuleCategory).map((def) => (
-                  <button
-                    key={def.type}
-                    onClick={() => addModule(def.create())}
-                    className="text-left p-3 rounded border border-gray-200 bg-white hover:border-blue-400 hover:shadow-sm transition-all"
-                  >
-                    <div className="h-12 bg-gray-50 rounded mb-2 flex items-center justify-center text-xs text-gray-400">
-                      {def.name}
-                    </div>
-                    <div className="text-xs font-medium text-gray-700">{def.name}</div>
-                  </button>
-                ))}
-                {moduleRegistry.byCategory(active as ModuleCategory).length === 0 && (
-                  <div className="text-xs text-gray-400 italic py-4 text-center">
-                    No modules in this category yet.
-                  </div>
-                )}
-              </div>
+              <BlockResults
+                definitions={moduleRegistry.byCategory(active as ModuleCategory)}
+                onAdd={addModule}
+              />
             </>
           )}
         </div>
@@ -266,6 +313,56 @@ export function LeftSidebar() {
           <PanelLeftOpen size={14} />
         </button>
       )}
+    </div>
+  );
+}
+
+/** Renders available blocks or a flattened cross-category search result. */
+function BlockResults({
+  definitions,
+  onAdd,
+  showCategory = false,
+}: {
+  definitions: ModuleDefinition[];
+  onAdd: ReturnType<typeof useEmailStore.getState>["addModule"];
+  showCategory?: boolean;
+}) {
+  if (definitions.length === 0) {
+    return (
+      <div className="text-xs text-gray-400 italic py-4 text-center">
+        No matching blocks found.
+      </div>
+    );
+  }
+
+  return (
+    <div className="grid grid-cols-1 gap-2">
+      {showCategory && (
+        <p className="text-[10px] text-gray-400">
+          {definitions.length} result{definitions.length === 1 ? "" : "s"} across all sections
+        </p>
+      )}
+      {definitions.map((def) => (
+        <button
+          key={def.type}
+          type="button"
+          title={`Add ${def.name} block`}
+          onClick={() => onAdd(def.create())}
+          className="text-left p-3 rounded border border-gray-200 bg-white hover:border-blue-400 hover:shadow-sm transition-all"
+        >
+          <div className="h-12 bg-gray-50 rounded mb-2 flex items-center justify-center text-xs text-gray-400">
+            {def.name}
+          </div>
+          <div className="flex items-center gap-2">
+            <span className="min-w-0 flex-1 text-xs font-medium text-gray-700">{def.name}</span>
+            {showCategory && (
+              <span className="shrink-0 rounded bg-gray-100 px-1.5 py-0.5 text-[9px] text-gray-500">
+                {CATEGORY_LABELS[def.category]}
+              </span>
+            )}
+          </div>
+        </button>
+      ))}
     </div>
   );
 }
