@@ -4,6 +4,11 @@ All notable changes to this package are documented here.
 This project adheres to [Semantic Versioning](https://semver.org/) and the
 [Keep a Changelog](https://keepachangelog.com/) format.
 
+## [0.18.4] — 2026-12-18
+
+### Changed
+- Updated dependencies: lucide-react, TypeScript 7.x, Vite 8.x, eslint, jsdom, `@types/react`.
+
 ## [0.18.3] — 2026-11-26
 
 ### Changed

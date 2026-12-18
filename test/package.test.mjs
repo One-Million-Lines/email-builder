@@ -25,6 +25,9 @@ function installDom() {
   globalThis.HTMLElement = w.HTMLElement;
   globalThis.Node = w.Node;
   globalThis.Event = w.Event;
+  globalThis.DOMParser = w.DOMParser;
+  globalThis.InputEvent = w.InputEvent;
+  globalThis.FocusEvent = w.FocusEvent;
   globalThis.CustomEvent = w.CustomEvent;
   globalThis.getComputedStyle = w.getComputedStyle.bind(w);
   globalThis.requestAnimationFrame = (cb) => setTimeout(() => cb(Date.now()), 0);
@@ -135,6 +138,51 @@ test("createEmailBuilder mounts a React editor and unmounts cleanly", async () =
   instance.destroy();
   await sleep(80);
   assert.equal(container.children.length, 0, "destroy() unmounts and clears the container");
+});
+
+test("plain custom HTML exposes only text for inline editing", async () => {
+  installDom();
+  const { createEmailBuilder, templateRegistry } = await import(distEsm);
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+
+  const doc = templateRegistry.list()[0].build();
+  doc.modules[0] = {
+    ...doc.modules[0],
+    children: [],
+    htmlOverride:
+      '<table data-layout="kept"><tr><td><h2 style="color:#fff">Old heading</h2><a href="https://example.test/" onclick="window.hacked=true"><strong>Old link</strong></a></td></tr></table>',
+  };
+  delete doc.modules[0].editableSlots;
+  doc.modules = [doc.modules[0]];
+
+  const instance = createEmailBuilder({ container, initialDocument: doc });
+  await sleep(250);
+
+  const editors = container.querySelectorAll("[data-vt-custom-html-text]");
+  assert.equal(editors.length, 2, "each meaningful text node becomes editable");
+  assert.equal(editors[0].getAttribute("contenteditable"), "plaintext-only");
+  assert.equal(
+    container.querySelector("a")?.hasAttribute("onclick"),
+    false,
+    "event handlers are removed from the interactive preview"
+  );
+
+  editors[0].focus();
+  editors[0].textContent = "New heading";
+  editors[0].dispatchEvent(new window.InputEvent("input", { bubbles: true }));
+  editors[0].dispatchEvent(new window.FocusEvent("blur"));
+  await sleep(0);
+
+  const changed = instance.getDocument().modules[0].htmlOverride;
+  assert.match(changed, /<h2 style="color:#fff">New heading<\/h2>/);
+  assert.match(changed, /data-layout="kept"/);
+  assert.match(changed, /href="https:\/\/example\.test\/"/);
+  assert.match(changed, /onclick="window\.hacked=true"/, "export source remains intact");
+  assert.doesNotMatch(changed, /data-vt-custom-html-text/);
+
+  instance.destroy();
+  await sleep(80);
 });
 
 test("multiple instances coexist and clean up independently", async () => {

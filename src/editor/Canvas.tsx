@@ -68,6 +68,237 @@ function mergeMobile(
   return { ...base, ...mobile };
 }
 
+const CUSTOM_HTML_TEXT_ATTRIBUTE = "data-vt-custom-html-text";
+const NON_EDITABLE_HTML_SELECTOR = [
+  "script",
+  "style",
+  "template",
+  "noscript",
+  "title",
+  "textarea",
+  "select",
+  "option",
+  "svg",
+  "canvas",
+  "iframe",
+  "object",
+  "embed",
+].join(",");
+
+/** Returns the visible text nodes that can be safely edited without changing markup. */
+function customHtmlTextNodes(body: HTMLElement): Text[] {
+  const nodes: Text[] = [];
+  const walker = body.ownerDocument.createTreeWalker(body, 4);
+  let current = walker.nextNode();
+
+  while (current) {
+    const node = current as Text;
+    if (
+      node.data.trim() &&
+      !node.parentElement?.closest(NON_EDITABLE_HTML_SELECTOR)
+    ) {
+      nodes.push(node);
+    }
+    current = walker.nextNode();
+  }
+
+  return nodes;
+}
+
+/**
+ * Wraps custom HTML text nodes for canvas-only plain-text editing.
+ * The temporary wrappers are never included in the exported email.
+ */
+function editableCustomHtml(html: string, theme: Theme): string {
+  const doc = new DOMParser().parseFromString(html, "text/html");
+
+  // Custom blocks can predate the HTML editor's script validation. Remove active
+  // content from the preview so clicking editable text cannot execute it.
+  doc.body.querySelectorAll("script,iframe,object,embed,template").forEach((el) => el.remove());
+  doc.body.querySelectorAll("*").forEach((el) => {
+    for (const attr of Array.from(el.attributes)) {
+      if (attr.name.toLowerCase().startsWith("on") || attr.name === "srcdoc") {
+        el.removeAttribute(attr.name);
+      }
+    }
+  });
+
+  customHtmlTextNodes(doc.body).forEach((node, index) => {
+    const editable = doc.createElement("span");
+    editable.setAttribute(CUSTOM_HTML_TEXT_ATTRIBUTE, String(index));
+    editable.setAttribute("contenteditable", "plaintext-only");
+    editable.setAttribute("spellcheck", "true");
+    editable.setAttribute("style", "cursor:text;outline:none;");
+    editable.textContent = node.data;
+    node.replaceWith(editable);
+  });
+
+  return applyThemeTokens(doc.body.innerHTML, theme);
+}
+
+/**
+ * Applies only text-node changes to the original HTML. Untouched custom HTML is
+ * returned byte-for-byte, preserving email markup and theme-token placeholders.
+ */
+function commitCustomHtmlText(
+  originalHtml: string,
+  container: HTMLElement,
+  initialValues: Map<string, string>
+): string {
+  const doc = new DOMParser().parseFromString(originalHtml, "text/html");
+  const textNodes = customHtmlTextNodes(doc.body);
+  let changed = false;
+
+  for (const [index, node] of textNodes.entries()) {
+    const key = String(index);
+    const editor = container.querySelector<HTMLElement>(
+      `[${CUSTOM_HTML_TEXT_ATTRIBUTE}="${key}"]`
+    );
+    if (!editor) continue;
+
+    const nextText = editor.textContent ?? "";
+    if (nextText === initialValues.get(key)) continue;
+
+    node.data = nextText;
+    changed = true;
+  }
+
+  return changed ? doc.body.innerHTML : originalHtml;
+}
+
+/** Moves the caret to the end after pasted or rich clipboard content is flattened. */
+function moveCaretToEnd(element: HTMLElement): void {
+  const selection = window.getSelection();
+  if (!selection) return;
+  const range = document.createRange();
+  range.selectNodeContents(element);
+  range.collapse(false);
+  selection.removeAllRanges();
+  selection.addRange(range);
+}
+
+/** Inserts clipboard text without allowing clipboard HTML to alter the email markup. */
+function insertPlainText(element: HTMLElement, text: string): void {
+  const selection = window.getSelection();
+  if (!selection?.rangeCount) {
+    element.append(document.createTextNode(text));
+    moveCaretToEnd(element);
+    return;
+  }
+
+  const range = selection.getRangeAt(0);
+  if (!element.contains(range.commonAncestorContainer)) {
+    element.append(document.createTextNode(text));
+    moveCaretToEnd(element);
+    return;
+  }
+
+  range.deleteContents();
+  const textNode = document.createTextNode(text);
+  range.insertNode(textNode);
+  range.setStartAfter(textNode);
+  range.collapse(true);
+  selection.removeAllRanges();
+  selection.addRange(range);
+}
+
+/**
+ * Makes arbitrary custom HTML text nodes editable while keeping every tag and
+ * attribute immutable. Existing `data-slot` blocks continue to use the richer
+ * slot renderer above this plain custom-HTML fallback.
+ */
+function CustomHtmlTextRenderer({
+  mod,
+  theme,
+  onSelectModule,
+}: {
+  mod: EmailModule;
+  theme: Theme;
+  onSelectModule: () => void;
+}) {
+  const containerRef = useRef<HTMLDivElement>(null);
+  const updateModule = useEmailStore((s) => s.updateModule);
+  const initialValuesRef = useRef(new Map<string, string>());
+  const renderedHtml = useMemo(
+    () => editableCustomHtml(mod.htmlOverride ?? "", theme),
+    [mod.htmlOverride, theme]
+  );
+
+  useEffect(() => {
+    const container = containerRef.current;
+    if (!container) return;
+
+    const initialValues = new Map<string, string>();
+    const cleanups: (() => void)[] = [];
+    const editors = container.querySelectorAll<HTMLElement>(
+      `[${CUSTOM_HTML_TEXT_ATTRIBUTE}]`
+    );
+
+    for (const editor of editors) {
+      const key = editor.getAttribute(CUSTOM_HTML_TEXT_ATTRIBUTE);
+      if (!key) continue;
+      initialValues.set(key, editor.textContent ?? "");
+
+      const onClick = (event: Event) => {
+        event.preventDefault();
+        event.stopPropagation();
+      };
+      const onFocus = () => onSelectModule();
+      const onInput = () => {
+        if (editor.children.length === 0) return;
+        const plainText = editor.innerText || editor.textContent || "";
+        editor.textContent = plainText;
+        moveCaretToEnd(editor);
+      };
+      const onPaste = (event: Event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        const clipboard = (event as ClipboardEvent).clipboardData;
+        insertPlainText(editor, clipboard?.getData("text/plain") ?? "");
+      };
+      const onDrop = (event: Event) => {
+        event.preventDefault();
+        event.stopPropagation();
+      };
+      const onBlur = () => {
+        const nextHtml = commitCustomHtmlText(
+          mod.htmlOverride ?? "",
+          container,
+          initialValuesRef.current
+        );
+        if (nextHtml !== mod.htmlOverride) {
+          updateModule(mod.id, { htmlOverride: nextHtml });
+        }
+      };
+
+      editor.addEventListener("click", onClick);
+      editor.addEventListener("focus", onFocus);
+      editor.addEventListener("input", onInput);
+      editor.addEventListener("paste", onPaste);
+      editor.addEventListener("drop", onDrop);
+      editor.addEventListener("blur", onBlur);
+      cleanups.push(() => {
+        editor.removeEventListener("click", onClick);
+        editor.removeEventListener("focus", onFocus);
+        editor.removeEventListener("input", onInput);
+        editor.removeEventListener("paste", onPaste);
+        editor.removeEventListener("drop", onDrop);
+        editor.removeEventListener("blur", onBlur);
+      });
+    }
+
+    initialValuesRef.current = initialValues;
+    return () => cleanups.forEach((cleanup) => cleanup());
+  }, [mod.htmlOverride, mod.id, onSelectModule, renderedHtml, updateModule]);
+
+  return (
+    <div
+      ref={containerRef}
+      dangerouslySetInnerHTML={{ __html: renderedHtml }}
+    />
+  );
+}
+
 // ── HybridSlotRenderer ─────────────────────────────────────────────────────
 // Renders an htmlOverride block that has editableSlots.
 // - Text/html slots → contentEditable, wired to the same RichTextToolbar
@@ -514,10 +745,11 @@ function ModuleView({
           // Editable-slots mode: inline text editing + image selection via HybridSlotRenderer
           <HybridSlotRenderer mod={mod} theme={theme} onSelectModule={onSelectModule} />
         ) : (
-          // Plain HTML override: static, non-interactive
-          <div
-            className="pointer-events-none select-none"
-            dangerouslySetInnerHTML={{ __html: mod.htmlOverride }}
+          // Plain custom HTML: only text nodes are editable; markup and links stay immutable.
+          <CustomHtmlTextRenderer
+            mod={mod}
+            theme={theme}
+            onSelectModule={onSelectModule}
           />
         )
       ) : (
