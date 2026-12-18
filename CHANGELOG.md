@@ -4,6 +4,11 @@ All notable changes to this package are documented here.
 This project adheres to [Semantic Versioning](https://semver.org/) and the
 [Keep a Changelog](https://keepachangelog.com/) format.
 
+## [0.19.1] — 2026-12-18
+
+### Fixed
+- Keep generated TypeScript caches out of version control.
+
 ## [0.19.0] — 2026-12-18
 
 ### Added
